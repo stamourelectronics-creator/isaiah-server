@@ -901,7 +901,7 @@ async function streamWebsiteGemini(body, model, systemPrompt, res, identity = {}
   const isSuper = model === "isaiahai_7_super";
   const thinking = normalizeThinking(body);
   const generationConfig = {
-    maxOutputTokens: 8192,
+    maxOutputTokens: Math.min(Number(body.mobileMaxOutputTokens || 8192), body.mobileChat === true ? Number(body.mobilePlan === "paid" ? 4000 : 1000) : 8192),
     temperature: model === "isaiah_5_3" ? 0.65 : 0.45
   };
   if (thinking.mode === "thinking") {
@@ -1088,6 +1088,7 @@ async function streamWebsiteGemini(body, model, systemPrompt, res, identity = {}
         }
 
         if (candidateText.trim()) {
+          if (body.mobileChat === true) recordMobileUsage(body, model, candidateText, false);
           sendEvent(res, "done", {
             brand: identity.brand || (isSuper ? "IsaiahAI 7.0 SUPER" : model === "isaiah_5_3" ? "IsaiahAI 5.3 Flash" : model === "isaiah_max_6_0" ? "Isaiah Max 6.0" : model === "open_isaiah" ? "Open-Isaiah" : "IsaiahAI"),
             provider: "IsaiahAI",
@@ -1206,6 +1207,9 @@ function enforceMobilePlan(req, body, model) {
   }
   mobileMinuteUsage.set(minuteKey, minuteCount + 1);
   const { item } = getMobileUsage(id);
+  if (item.tokens >= limits.tokenAllowance) {
+    return mobileLimitError("token_allowance", "You have reached your plan token allowance. Please upgrade to Premium or wait for the allowance to reset.", plan, item, limits);
+  }
   if (item.messages >= limits.messagesPerDay) {
     return mobileLimitError("daily_messages", "You have reached today's " + plan + " message limit.", plan, item, limits);
   }
