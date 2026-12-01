@@ -248,7 +248,7 @@ function makeGeminiAgentBody(messages, stream, effort = "high") {
     systemInstruction: { parts: [{ text: system }] },
     contents: makeGeminiContents(messages),
     generationConfig: {
-      maxOutputTokens: 8192,
+      maxOutputTokens: Math.min(Number(body.mobileMaxOutputTokens || 8192), body.mobileChat === true ? Number(body.mobilePlan === "paid" ? 4000 : 1000) : 8192),
       temperature: 0.35,
       thinkingConfig: { thinkingLevel }
     }
@@ -767,6 +767,7 @@ async function callWebsiteGemini(body, model, systemPrompt, identity = {}) {
       const thinkingSummary = model === "isaiahai_7_super" && body.showThinking === true
         ? await createIsaiahSuperThinkingSummary(body, content, attempt.apiKey)
         : "";
+      if (body.mobileChat === true) recordMobileUsage(body, model, content, attempt.useGrounding && sources.length > 0);
       return {
         brand: identity.brand || (model === "open_isaiah" ? "Open-Isaiah" : model === "isaiah_codepro" ? "IsaiahAI CodePro" : model === "isaiah_5_3" ? "IsaiahAI 5.3 Flash" : model === "isaiah_max_6_0" ? "Isaiah Max 6.0" : "IsaiahAI 7.0 SUPER"),
         provider: "IsaiahAI",
@@ -778,7 +779,9 @@ async function callWebsiteGemini(body, model, systemPrompt, identity = {}) {
         content,
         thinkingSummary,
         sources,
-        usage: payload?.usageMetadata || null
+        usage: payload?.usageMetadata || null,
+        plan: body.mobileChat === true ? body.mobilePlan : undefined,
+        limits: body.mobileChat === true ? MOBILE_PLAN_POLICY[body.mobilePlan || "free"] : undefined
       };
     } catch (error) {
       lastError = Object.assign(new Error(String(error?.message || error).slice(0, 300)), { status: 502 });
@@ -1142,11 +1145,117 @@ async function streamWebsiteGemini(body, model, systemPrompt, res, identity = {}
   }
 }
 
+const MOBILE_PLAN_POLICY = {
+  free: {
+    tokenAllowance: 500000,
+    messagesPerDay: 120,
+    biggerModelMessagesPerDay: 5,
+    requestsPerMinute: 8,
+    contextTokens: 30000,
+    maxOutputTokens: 1000,
+    webSearchesPerDay: 20,
+    historyMode: "recent"
+  },
+  paid: {
+    tokenAllowance: Number.MAX_SAFE_INTEGER,
+    messagesPerDay: 600,
+    biggerModelMessagesPerDay: 75,
+    requestsPerMinute: 25,
+    contextTokens: 200000,
+    maxOutputTokens: 4000,
+    webSearchesPerDay: 1000,
+    historyMode: "full"
+  }
+};
+const mobileUsage = new Map();
+const mobileMinuteUsage = new Map();
+
+function mobileClientId(req, body) {
+  const supplied = String(body?.mobileClientId || req.headers["x-isaiah-client-id"] || "").trim();
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+  return (supplied || ip).slice(0, 180);
+}
+function trustedPaidMobile(req) {
+  const entitlementToken = String(process.env.ISAIAHAI_PAID_ENTITLEMENT_TOKEN || "").trim();
+  const supplied = String(req.headers["x-isaiah-paid-entitlement"] || "").trim();
+  return Boolean(entitlementToken && supplied && safeEqual(entitlementToken, supplied));
+}
+function mobileDayKey() { return new Date().toISOString().slice(0, 10); }
+function getMobileUsage(id) {
+  const key = id + ":" + mobileDayKey();
+  let item = mobileUsage.get(key);
+  if (!item) { item = { messages: 0, biggerMessages: 0, webSearches: 0, tokens: 0 }; mobileUsage.set(key, item); }
+  return { key, item };
+}
+function mobileLimitError(code, message, plan, usage, limits, status=429) {
+  const error = Object.assign(new Error(message), { status });
+  error.mobilePlan = { code, plan, usage, limits };
+  return error;
+}
+function enforceMobilePlan(req, body, model) {
+  if (body?.mobileChat !== true) return null;
+  const plan = trustedPaidMobile(req) ? "paid" : "free";
+  const limits = MOBILE_PLAN_POLICY[plan];
+  const id = mobileClientId(req, body);
+  const now = Date.now();
+  const minute = Math.floor(now / RATE_WINDOW_MS);
+  const minuteKey = id + ":" + minute;
+  const minuteCount = Number(mobileMinuteUsage.get(minuteKey) || 0);
+  if (minuteCount >= limits.requestsPerMinute) {
+    return mobileLimitError("rate_limit", "You have reached the " + plan + " plan request limit. Please wait a moment or upgrade to Premium.", plan, { requestsThisMinute: minuteCount }, limits);
+  }
+  mobileMinuteUsage.set(minuteKey, minuteCount + 1);
+  const { item } = getMobileUsage(id);
+  if (item.messages >= limits.messagesPerDay) {
+    return mobileLimitError("daily_messages", "You have reached today's " + plan + " message limit.", plan, item, limits);
+  }
+  const isBigger = model === "isaiahai_7_super" || model === "isaiah_max_6_0" || model === "isaiah_codepro";
+  if (isBigger && item.biggerMessages >= limits.biggerModelMessagesPerDay) {
+    return mobileLimitError("daily_bigger_model_messages", "You have reached today's bigger-model limit. IsaiahAI 5.3 Flash is still available, or upgrade to Premium.", plan, item, limits);
+  }
+  if (body.searchWebEnabled === true && item.webSearches >= limits.webSearchesPerDay) {
+    return mobileLimitError("daily_web_searches", "You have reached today's live web-search allowance.", plan, item, limits);
+  }
+  const requestedContext = Number(body.contextTokens || 0);
+  if (requestedContext > limits.contextTokens) {
+    return mobileLimitError("context_limit", "This chat is above the " + plan + " plan context limit.", plan, item, limits);
+  }
+  body.mobilePlan = plan;
+  body.mobileMaxOutputTokens = Math.min(Number(body.mobileMaxOutputTokens || limits.maxOutputTokens), limits.maxOutputTokens);
+  body.mobileUsageRef = { id, dayKey: mobileDayKey() };
+  return null;
+}
+function recordMobileUsage(body, model, content, wasSearch) {
+  if (body?.mobileChat !== true) return;
+  const id = String(body.mobileUsageRef?.id || "");
+  if (!id) return;
+  const { item } = getMobileUsage(id);
+  item.messages += 1;
+  if (model === "isaiahai_7_super" || model === "isaiah_max_6_0" || model === "isaiah_codepro") item.biggerMessages += 1;
+  if (wasSearch) item.webSearches += 1;
+  item.tokens += Math.ceil(String(content || "").length / 4);
+  if (item.tokens > MOBILE_PLAN_POLICY.free.tokenAllowance && body.mobilePlan === "free") item.tokens = MOBILE_PLAN_POLICY.free.tokenAllowance;
+}
+
 async function handleWebsiteModel(req, res, body, model) {
+  const mobileLimit = enforceMobilePlan(req, body, model);
+  if (mobileLimit) {
+    return sendJson(res, mobileLimit.status || 429, {
+      error: mobileLimit.message,
+      code: mobileLimit.mobilePlan?.code || "mobile_plan_limit",
+      plan: mobileLimit.mobilePlan?.plan || "free",
+      usage: mobileLimit.mobilePlan?.usage || {},
+      limits: mobileLimit.mobilePlan?.limits || MOBILE_PLAN_POLICY.free
+    });
+  }
   const baseSystemPrompt = String(body.systemInstruction || defaultWebsitePrompt(model));
+  const mobilePrompt = body.mobileChat === true
+    ? "\n\nMOBILE ISAIAHAI BEHAVIOR: Be direct, capable, context-aware, and polished. Answer first, then explain. Use clean headings, bullets, tables, and code when useful. Do not reveal private chain-of-thought. Never claim live web research unless grounding actually occurred. Identify as IsaiahAI."
+    : "";
+  const effectiveBaseSystemPrompt = baseSystemPrompt + mobilePrompt;
   const systemPrompt = body.desktopAgent === true
-    ? baseSystemPrompt + "\n\n" + DESKTOP_AGENT_SYSTEM_PROMPT
-    : baseSystemPrompt;
+    ? effectiveBaseSystemPrompt + "\n\n" + DESKTOP_AGENT_SYSTEM_PROMPT
+    : effectiveBaseSystemPrompt;
   const agentBody = body.desktopAgent === true ? { ...body, systemInstruction: systemPrompt } : body;
   if (model === "open_isaiah") {
     const result = await handleOpenIsaiah(agentBody, res);
@@ -2078,6 +2187,10 @@ const server = http.createServer(async (req, res) => {
       accessConfigured: Boolean(process.env.CODEPRO_CLIENT_TOKEN),
       publicDesktopAccess: true,
       rateLimitPerIpPerMinute: RATE_LIMIT,
+      mobilePlans: {
+        free: MOBILE_PLAN_POLICY.free,
+        paid: { ...MOBILE_PLAN_POLICY.paid, tokenAllowance: "high" }
+      },
       capabilities: {
         browserNavigation: "IsaiahSearch desktop client",
         browserPageInspection: "IsaiahSearch desktop client",
