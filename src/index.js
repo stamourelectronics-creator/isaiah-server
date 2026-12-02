@@ -241,14 +241,20 @@ function makeGeminiContents(messages) {
     .filter((item) => item.parts[0].text.length > 0);
 }
 
-function makeGeminiAgentBody(messages, stream, effort = "high") {
+function makeGeminiAgentBody(messages, stream, effort = "high", requestBody = null) {
   const system = messages.find((item) => item.role === "system")?.content || SYSTEM_PROMPT;
   const thinkingLevel = String(effort || "high").toUpperCase();
+  const isMobile = requestBody?.mobileChat === true;
+  const requestedMaxOutput = Number(requestBody?.mobileMaxOutputTokens || 8192);
+  const mobileCap = requestBody?.mobilePlan === "paid" ? 4000 : 1000;
+  const maxOutputTokens = isMobile
+    ? Math.min(Number.isFinite(requestedMaxOutput) && requestedMaxOutput > 0 ? requestedMaxOutput : mobileCap, mobileCap)
+    : Math.min(Number.isFinite(requestedMaxOutput) && requestedMaxOutput > 0 ? requestedMaxOutput : 8192, 8192);
   return {
     systemInstruction: { parts: [{ text: system }] },
     contents: makeGeminiContents(messages),
     generationConfig: {
-      maxOutputTokens: Math.min(Number(body.mobileMaxOutputTokens || 8192), body.mobileChat === true ? Number(body.mobilePlan === "paid" ? 4000 : 1000) : 8192),
+      maxOutputTokens,
       temperature: 0.35,
       thinkingConfig: { thinkingLevel }
     }
@@ -1922,7 +1928,7 @@ async function handleAgent(req, res, body) {
         timeoutMs: GEMINI_REQUEST_TIMEOUT_MS,
         endpoint: (stream) => "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(attempt.model) + (stream ? ":streamGenerateContent?alt=sse" : ":generateContent"),
         headers: { "x-goog-api-key": attempt.credential.key },
-        makeBody: (messages) => makeGeminiAgentBody(messages, false, reasoningEffort)
+        makeBody: (messages) => makeGeminiAgentBody(messages, false, reasoningEffort, body)
       });
     }
   }
@@ -2017,7 +2023,7 @@ async function handleAgent(req, res, body) {
       try {
         const providerEndpoint = typeof provider.endpoint === "function" ? provider.endpoint(wantsStream) : provider.endpoint;
         if (wantsStream && providers.indexOf(provider) > 0) sendEvent(res, "status", { status: "thinking", message: "The first response route is busy. Trying another fast model route…" });
-        const providerBody = provider.format === "gemini" ? makeGeminiAgentBody(messages, wantsStream, reasoningEffort) : provider.makeBody(messages, wantsStream);
+        const providerBody = provider.format === "gemini" ? makeGeminiAgentBody(messages, wantsStream, reasoningEffort, body) : provider.makeBody(messages, wantsStream);
         const timeoutSignal = AbortSignal.timeout(provider.timeoutMs || GROQ_REQUEST_TIMEOUT_MS);
         const providerSignal = AbortSignal.any([controller.signal, timeoutSignal]);
         const response = await fetch(providerEndpoint, {
