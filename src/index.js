@@ -14,6 +14,8 @@ const GROQ_REQUEST_TIMEOUT_MS = Number.isFinite(rawGroqTimeoutMs)
   : 120000;
 const GEMINI_CODEPRO_MODEL = process.env.GEMINI_CODEPRO_MODEL || "gemini-3.8-flash";
 const GEMINI_53_MODEL = process.env.GEMINI_53_MODEL || "gemini-3.5-flash-lite";
+const GEMINI_75_MODEL = process.env.GEMINI_75_MODEL || "gemini-3.8-flash";
+const GEMINI_75_IMAGE_MODEL = process.env.GEMINI_75_IMAGE_MODEL || "gemini-nano-banana-2.1";
 const GEMINI_60_70_MODEL = process.env.GEMINI_60_70_MODEL || "gemini-3.8-flash";
 const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash";
 const ISAIAH_SUPER_SUMMARY_MODEL = String(process.env.ISAIAH_SUPER_SUMMARY_MODEL || GEMINI_60_70_MODEL).trim();
@@ -447,6 +449,9 @@ async function handleBreakaway(req, res, body) {
 let openIsaiahKeyCursor = 0;
 
 function getWebsiteGeminiKey(model) {
+  if (model === "isaiahai_7_5_sparkle") {
+    return String(process.env.GEMINI_API_KEY_75 || process.env.GEMINI_API_KEY_70 || process.env.GEMINI_API_KEY_53_60 || process.env.GEMINI_API_KEY || "").trim();
+  }
   if (model === "open_isaiah") {
     const explicitlyGemini = String(process.env.OPEN_ISAIAH_PROVIDER || "openrouter").trim().toLowerCase() === "gemini";
     return String((explicitlyGemini ? process.env.OPEN_ISAIAH_API_KEY : "") ||
@@ -465,6 +470,9 @@ function getWebsiteGeminiKey(model) {
 }
 
 function defaultWebsitePrompt(model) {
+  if (model === "isaiahai_7_5_sparkle") {
+    return "You are IsaiahAI 7.5 Sparkle by St.Amour Electronics. You are a versatile, thoughtful, multimodal assistant. Be warm, clear, creative, capable, accurate, and honest. Use the supplied conversation history and image attachments when relevant. Never claim live web research unless the application supplies current search results. Identify as IsaiahAI 7.5 Sparkle, not Gemini or another provider.";
+  }
   if (model === "isaiah_5_3") {
     return "You are Isaiah AI 5.3 by St.Amour Electronics. Be fast, crisp, accurate, friendly, and direct. Identify only as Isaiah AI 5.3.";
   }
@@ -523,6 +531,7 @@ Your goal is an answer so complete, clear, accurate, and useful that the person 
   return "You are Open-Isaiah, the primary Google Workspace task assistant in the IsaiahAI ecosystem. You are especially strong at Gmail, Google Calendar, Google Docs, Google Slides, Google Tasks, and Google Chat workflows. Be accurate, concise, action-oriented, and privacy-conscious. When workspace context is supplied, use it carefully and never invent private data. Distinguish proposed actions from completed actions. Never claim an email was sent, event was created, document was changed, slide was edited, task was completed, or Chat message was sent unless the app explicitly reports success.";
 }
 function geminiModelForWebsite(model) {
+  if (model === "isaiahai_7_5_sparkle") return GEMINI_75_MODEL;
   if (model === "open_isaiah") return String(process.env.OPEN_ISAIAH_GEMINI_MODEL || GEMINI_60_70_MODEL).trim();
   if (model === "isaiah_5_3") return GEMINI_53_MODEL;
   if (model === "isaiah_max_6_0" || model === "isaiahai_7_super") return GEMINI_60_70_MODEL;
@@ -547,7 +556,14 @@ function websiteGeminiFallbackModels(model) {
 
 function websiteGeminiApiKeys(model) {
   let candidates;
-  if (model === "isaiahai_7_super") {
+  if (model === "isaiahai_7_5_sparkle") {
+    candidates = [
+      { source: "IsaiahAI 7.5 Sparkle", key: process.env.GEMINI_API_KEY_75 },
+      { source: "IsaiahAI 7.0 fallback", key: process.env.GEMINI_API_KEY_70 },
+      { source: "IsaiahAI 5.3/6.0 fallback", key: process.env.GEMINI_API_KEY_53_60 },
+      { source: "Shared Gemini fallback", key: process.env.GEMINI_API_KEY }
+    ];
+  } else if (model === "isaiahai_7_super") {
     candidates = [
       { source: "IsaiahAI 7.0", key: process.env.GEMINI_API_KEY_70 },
       { source: "IsaiahAI 5.3/6.0 fallback", key: process.env.GEMINI_API_KEY_53_60 },
@@ -817,7 +833,7 @@ async function callWebsiteGemini(body, model, systemPrompt, identity = {}) {
         : "";
       if (body.mobileChat === true) recordMobileUsage(body, model, content, attempt.useGrounding && sources.length > 0);
       return {
-        brand: identity.brand || (model === "open_isaiah" ? "Open-Isaiah" : model === "isaiah_codepro" ? "IsaiahAI CodePro" : model === "isaiah_5_3" ? "IsaiahAI 5.3 Flash" : model === "isaiah_max_6_0" ? "Isaiah Max 6.0" : "IsaiahAI 7.0 SUPER"),
+        brand: identity.brand || (model === "isaiahai_7_5_sparkle" ? "IsaiahAI 7.5 Sparkle" : model === "open_isaiah" ? "Open-Isaiah" : model === "isaiah_codepro" ? "IsaiahAI CodePro" : model === "isaiah_5_3" ? "IsaiahAI 5.3 Flash" : model === "isaiah_max_6_0" ? "Isaiah Max 6.0" : "IsaiahAI 7.0 SUPER"),
         provider: "IsaiahAI",
         selectedProvider: "IsaiahAI",
         selectedModel: identity.selectedModel || model,
@@ -947,6 +963,7 @@ async function streamWebsiteGemini(body, model, systemPrompt, res, identity = {}
   if (!apiKey) throw Object.assign(new Error("The selected model is not configured."), { status: 503 });
 
   const isSuper = model === "isaiahai_7_super";
+  const isSparkle = model === "isaiahai_7_5_sparkle";
   const thinking = normalizeThinking(body);
   const generationConfig = {
     maxOutputTokens: Math.min(Number(body.mobileMaxOutputTokens || 8192), body.mobileChat === true ? Number(body.mobilePlan === "paid" ? 4000 : 1000) : 8192),
@@ -985,7 +1002,7 @@ async function streamWebsiteGemini(body, model, systemPrompt, res, identity = {}
   res.flushHeaders?.();
   sendEvent(res, "status", {
     status: "thinking",
-    message: isSuper ? "IsaiahAI 7.0 SUPER is thinking…" : "Thinking…"
+    message: isSuper ? "IsaiahAI 7.0 SUPER is thinking…" : isSparkle ? "IsaiahAI 7.5 Sparkle is thinking…" : "Thinking…"
   });
 
   const keepAlive = setInterval(() => {
@@ -1138,7 +1155,7 @@ async function streamWebsiteGemini(body, model, systemPrompt, res, identity = {}
         if (candidateText.trim()) {
           if (body.mobileChat === true) recordMobileUsage(body, model, candidateText, false);
           sendEvent(res, "done", {
-            brand: identity.brand || (isSuper ? "IsaiahAI 7.0 SUPER" : model === "isaiah_5_3" ? "IsaiahAI 5.3 Flash" : model === "isaiah_max_6_0" ? "Isaiah Max 6.0" : model === "open_isaiah" ? "Open-Isaiah" : "IsaiahAI"),
+            brand: identity.brand || (isSparkle ? "IsaiahAI 7.5 Sparkle" : isSuper ? "IsaiahAI 7.0 SUPER" : model === "isaiah_5_3" ? "IsaiahAI 5.3 Flash" : model === "isaiah_max_6_0" ? "Isaiah Max 6.0" : model === "open_isaiah" ? "Open-Isaiah" : "IsaiahAI"),
             provider: "IsaiahAI",
             selectedModel: identity.selectedModel || model,
             model: candidateModel,
@@ -1289,6 +1306,78 @@ function recordMobileUsage(body, model, content, wasSearch) {
   if (item.tokens > MOBILE_PLAN_POLICY.free.tokenAllowance && body.mobilePlan === "free") item.tokens = MOBILE_PLAN_POLICY.free.tokenAllowance;
 }
 
+
+async function handleSparkleImage(req, res, body) {
+  const apiKey = getWebsiteGeminiKey("isaiahai_7_5_sparkle");
+  if (!apiKey) {
+    throw Object.assign(new Error("IsaiahAI 7.5 Sparkle is not configured. Add GEMINI_API_KEY_75 as a private Railway service variable."), { status: 503 });
+  }
+  const prompt = String(body.prompt || body.message || "").trim();
+  if (!prompt) throw Object.assign(new Error("An image prompt is required."), { status: 400 });
+  if (prompt.length > 10000) throw Object.assign(new Error("The image prompt is too long."), { status: 413 });
+  const aspectRatios = new Set(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "21:9"]);
+  const imageSizes = new Set(["1K", "2K", "4K"]);
+  const requestedRatio = String(body.aspectRatio || "1:1");
+  const requestedSize = String(body.imageSize || "1K").toUpperCase();
+  const aspectRatio = aspectRatios.has(requestedRatio) ? requestedRatio : "1:1";
+  const imageSize = imageSizes.has(requestedSize) ? requestedSize : "1K";
+  const parts = [{ text: prompt }];
+  for (const image of (Array.isArray(body.images) ? body.images : []).slice(0, 4)) {
+    const imagePart = imagePartForGemini(image);
+    if (imagePart) parts.push(imagePart);
+  }
+  let response;
+  try {
+    response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(GEMINI_75_IMAGE_MODEL) + ":generateContent",
+      {
+        method: "POST",
+        headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            responseModalities: ["TEXT", "IMAGE"],
+            imageConfig: { aspectRatio, imageSize },
+            maxOutputTokens: 8192
+          }
+        }),
+        signal: AbortSignal.timeout(Math.max(GEMINI_REQUEST_TIMEOUT_MS, 120000))
+      }
+    );
+  } catch (error) {
+    throw Object.assign(new Error(/timeout|abort/i.test(String(error?.message || error))
+      ? "IsaiahAI 7.5 Sparkle image generation timed out. Please try again."
+      : "IsaiahAI 7.5 Sparkle could not reach Gemini image generation."), { status: 502 });
+  }
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.warn("[SPARKLE_IMAGE]", JSON.stringify({ status: response.status, model: GEMINI_75_IMAGE_MODEL }));
+    throw Object.assign(new Error(providerErrorMessage("Gemini image generation", payload, response.status)), {
+      status: response.status === 429 ? 429 : response.status >= 500 ? 502 : response.status
+    });
+  }
+  const outputParts = payload?.candidates?.[0]?.content?.parts || [];
+  const imagePart = outputParts.find((part) => part?.inlineData?.data || part?.inline_data?.data);
+  const imageData = imagePart?.inlineData || imagePart?.inline_data;
+  if (!imageData?.data) {
+    const finishReason = String(payload?.candidates?.[0]?.finishReason || "unknown");
+    throw Object.assign(new Error("Gemini did not return an image (finish reason: " + finishReason + "). Try a different prompt."), { status: 502 });
+  }
+  const mimeType = String(imageData.mimeType || imageData.mime_type || "image/png");
+  const text = outputParts.filter((part) => typeof part.text === "string").map((part) => part.text).join("\n").trim();
+  return sendJson(res, 200, {
+    brand: "IsaiahAI 7.5 Sparkle",
+    provider: "Gemini",
+    selectedModel: "isaiahai_7_5_sparkle",
+    model: GEMINI_75_IMAGE_MODEL,
+    imageUrl: "data:" + mimeType + ";base64," + imageData.data,
+    content: text || "IsaiahAI 7.5 Sparkle created your image.",
+    trainedText: text || "IsaiahAI 7.5 Sparkle created your image.",
+    isFallback: false,
+    usage: payload?.usageMetadata || null
+  });
+}
+
 async function handleWebsiteModel(req, res, body, model) {
   const mobileLimit = enforceMobilePlan(req, body, model);
   if (mobileLimit) {
@@ -1314,8 +1403,11 @@ async function handleWebsiteModel(req, res, body, model) {
     if (body.stream === true) return;
     return sendJson(res, 200, result);
   }
-  if (body.stream === true) return streamWebsiteGemini(agentBody, model, systemPrompt, res);
-  const result = await callWebsiteGemini(agentBody, model, systemPrompt);
+  const identity = model === "isaiahai_7_5_sparkle"
+    ? { brand: "IsaiahAI 7.5 Sparkle", selectedModel: "isaiahai_7_5_sparkle" }
+    : {};
+  if (body.stream === true) return streamWebsiteGemini(agentBody, model, systemPrompt, res, identity);
+  const result = await callWebsiteGemini(agentBody, model, systemPrompt, identity);
   return sendJson(res, 200, result);
 }
 
@@ -2199,6 +2291,8 @@ const server = http.createServer(async (req, res) => {
       isaiah_5_3: Boolean(process.env.GEMINI_API_KEY_53_60 || process.env.GEMINI_API_KEY),
       isaiah_max_6_0: Boolean(process.env.GEMINI_API_KEY_53_60 || process.env.GEMINI_API_KEY),
       isaiahai_7_super: Boolean(process.env.GEMINI_API_KEY_70 || process.env.GEMINI_API_KEY),
+      isaiahai_7_5_sparkle: Boolean(getWebsiteGeminiKey("isaiahai_7_5_sparkle")),
+      sparkleImageModel: GEMINI_75_IMAGE_MODEL,
       open_isaiah: Boolean(
         String(process.env.OPEN_ISAIAH_PROVIDER || "openrouter").trim().toLowerCase() === "gemini"
           ? (process.env.OPEN_ISAIAH_API_KEY || process.env.GEMINI_API_KEY_70 || process.env.GEMINI_API_KEY_53_60 || process.env.GEMINI_API_KEY)
@@ -2253,7 +2347,7 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  if (req.method !== "POST" || !["/api/chat", "/api/agent", "/api/breakaway", "/api/quick-search-links", "/api/more-search-links", "/api/search-summary-brief", "/api/search-summary-more", "/api/search-summary-more-stream", "/api/search-wide"].includes(url.pathname)) {
+  if (req.method !== "POST" || !["/api/chat", "/api/agent", "/api/breakaway", "/api/generate-image", "/api/quick-search-links", "/api/more-search-links", "/api/search-summary-brief", "/api/search-summary-more", "/api/search-summary-more-stream", "/api/search-wide"].includes(url.pathname)) {
     return sendJson(res, 404, { error: "Not found." });
   }
 
@@ -2263,6 +2357,10 @@ const server = http.createServer(async (req, res) => {
   try {
     const body = await readJson(req);
     normalizeImageContext(body);
+    if (url.pathname === "/api/generate-image") {
+      await handleSparkleImage(req, res, body);
+      return;
+    }
     if (url.pathname === "/api/search-wide") {
       await handleWebsiteWideSearch(req, res, body);
       return;
@@ -2303,7 +2401,7 @@ const server = http.createServer(async (req, res) => {
         await handleBreakaway(req, res, body);
         return;
       }
-      if (["isaiah_5_3", "isaiah_max_6_0", "isaiahai_7_super", "open_isaiah"].includes(model)) {
+      if (["isaiah_5_3", "isaiah_max_6_0", "isaiahai_7_super", "isaiahai_7_5_sparkle", "open_isaiah"].includes(model)) {
         await handleWebsiteModel(req, res, body, model);
         return;
       }
