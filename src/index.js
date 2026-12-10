@@ -124,6 +124,42 @@ function authorized(req) {
   return safeEqual(supplied, expected);
 }
 
+
+async function verifySparkleFirebaseAuth(req) {
+  const authorization = String(req.headers.authorization || "").trim();
+  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  const idToken = match ? match[1].trim() : "";
+  if (!idToken) throw Object.assign(new Error("Please sign in with Google to use IsaiahAI 7.5 Sparkle."), { status: 401 });
+
+  const apiKey = String(process.env.FIREBASE_API_KEY || "").trim();
+  if (!apiKey) throw Object.assign(new Error("IsaiahCloud gateway is missing its Firebase verification configuration."), { status: 503 });
+
+  let response;
+  try {
+    response = await fetch(
+      "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(apiKey),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(10000)
+      }
+    );
+  } catch {
+    throw Object.assign(new Error("Firebase sign-in verification is temporarily unavailable."), { status: 503 });
+  }
+
+  if (!response.ok) {
+    throw Object.assign(new Error("Your Google sign-in session is invalid or expired. Please sign in again."), { status: 401 });
+  }
+  const payload = await response.json().catch(() => ({}));
+  const user = Array.isArray(payload.users) ? payload.users[0] : null;
+  if (!user?.localId || user.disabled === true) {
+    throw Object.assign(new Error("Your Google sign-in session is invalid or expired. Please sign in again."), { status: 401 });
+  }
+  return { uid: user.localId, email: user.email || "" };
+}
+
 function rateAllowed(req) {
   const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
   const now = Date.now();
@@ -2351,11 +2387,15 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: "Not found." });
   }
 
-  if (!authorized(req)) return sendJson(res, 401, { error: "Unauthorized CodePro client." });
   if (!rateAllowed(req)) return sendJson(res, 429, { error: "Too many requests. Please retry shortly." });
 
   try {
     const body = await readJson(req);
+    const requestedModel = String(body.model || body.selectedModel || "").trim();
+    const isSparkleRequest = url.pathname === "/api/generate-image" ||
+      (url.pathname === "/api/chat" && requestedModel === "isaiahai_7_5_sparkle");
+    if (isSparkleRequest) await verifySparkleFirebaseAuth(req);
+    else if (!authorized(req)) return sendJson(res, 401, { error: "Unauthorized CodePro client." });
     normalizeImageContext(body);
     if (url.pathname === "/api/generate-image") {
       await handleSparkleImage(req, res, body);
