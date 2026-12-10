@@ -19,6 +19,7 @@ Configure these private Railway variables:
 - `GEMINI_API_KEY_53_60`: private Gemini key for IsaiahAI 5.3 Flash and Isaiah Max 6.0.
 - `GEMINI_API_KEY_70`: private Gemini key for IsaiahAI 7.0 SUPER.
 - `GEMINI_API_KEY_75`: private Gemini key for IsaiahAI 7.5 Sparkle; falls back to the 7.0 / shared keys only when unset.
+- `FIREBASE_API_KEY`: Firebase project's Web API key, used by the gateway to verify signed-in Sparkle requests.
 - `GEMINI_API_KEY_CODEPRO`: private Gemini key for the CodePro Windows agent.
 - `GEMINI_53_MODEL`, `GEMINI_60_70_MODEL`, `GEMINI_CODEPRO_MODEL`: optional model identifiers; defaults are listed above.
 - `GEMINI_FALLBACK_MODEL`: optional shared fallback model; defaults to `gemini-3.5-flash`.
