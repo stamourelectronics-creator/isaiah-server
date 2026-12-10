@@ -127,7 +127,7 @@ function authorized(req) {
 
 async function verifySparkleFirebaseAuth(req) {
   const authorization = String(req.headers.authorization || "").trim();
-  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
   const idToken = match ? match[1].trim() : "";
   if (!idToken) throw Object.assign(new Error("Please sign in with Google to use IsaiahAI 7.5 Sparkle."), { status: 401 });
 
